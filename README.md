@@ -1,0 +1,115 @@
+# Conversational product discovery (local demo)
+
+## Executive summary
+
+This repository is a **small, honest local demo**: a Streamlit UI and FastAPI backend over **SQLite**, with **sentence-transformer embeddings** stored next to catalog rows, **hybrid + classical recommenders**, and a **conversational layer** that combines semantic search with keyword fallback. It is intended for learning and portfolio discussion—not as a production retail system.
+
+## Problem
+
+Shoppers often describe needs in natural language. A credible demo should show **query → retrieval → ranked results → optional personalization**, with transparent data and evaluation hooks.
+
+## Solution
+
+- **Semantic search**: query embedding compared to **precomputed per-product embeddings** (cosine similarity in-process; no external vector database).
+- **Conversation**: rule-based intent/entity cues + hybrid search + optional LLM-flavored text from **best-effort HTTP APIs** (template fallback when APIs fail; **no API keys in the repo**).
+- **Recommendations**: item/user collaborative signals, NMF-style factors, content heuristics, and a **popularity baseline**—with **offline overlap/sanity metrics** exposed from the API.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  U[User] --> S[Streamlit UI]
+  S --> A[FastAPI API]
+  A --> E[Embedding model]
+  A --> R[Recommendation engine]
+  A --> D[(SQLite)]
+  E --> D
+  R --> D
+```
+
+## System flow
+
+1. User sends a message in Streamlit → `POST /api/conversation`.
+2. Backend extracts lightweight entities (e.g. category, price hints), runs **semantic search** over stored embeddings, and **fills with keyword search** if needed.
+3. Assistant text is composed from templates / optional remote LLM calls.
+4. **Recommendations**: `POST /api/recommendations` with `hybrid`, `content_based`, or `popular`.
+5. **Metrics**: `GET /api/metrics/evaluation` returns embedding statistics (when enough embedded products exist), Jaccard overlap between hybrid vs content lists, and simple list checks.
+
+## Data (explicit)
+
+| Source | Role |
+|--------|------|
+| [FakeStore API](https://fakestoreapi.com/) | Small public JSON sample (~20 items). |
+| [DummyJSON](https://dummyjson.com/) | Up to 100 sample products. |
+| **Synthetic** | Templated titles/descriptions/prices to reach a configurable target size. Placeholder images via `picsum.photos` (not merchant photography). |
+
+**Default catalog size** is **2,500** rows (`CATALOG_TARGET` env var, clamped 50–50,000). This is **not** “millions of real SKUs”; it is a **controlled demo corpus**.
+
+Ingestion replaces existing `products` and dependent interaction/review/recommendation rows (see `scripts/fetch_real_products.py`).
+
+## Metrics
+
+`GET /api/metrics/evaluation` (see `backend/evaluation/metrics.py`):
+
+- **Embedding stats** (only if ≥ 2 embedded products): mean/std of cosine similarities on a small sample; duplicate encoding of a fixed probe for determinism.
+- **Recommendation overlap**: Jaccard between top‑k `hybrid` vs `content_based` for a fixed demo user (cold-start aware).
+- **Ranking sanity**: counts, duplicate IDs, finite scores.
+
+These are **sanity checks**, not substitutes for production measurement (A/B tests, replay, latency SLOs).
+
+## Setup
+
+**Requirements:** Python 3.10+, ~2GB disk for PyTorch/sentence-transformers on first run.
+
+```bash
+pip install -r requirements.txt
+python scripts/setup_database.py --yes
+python scripts/fetch_real_products.py
+```
+
+**Terminal 1 — API**
+
+```bash
+uvicorn backend.api.main:app --host 127.0.0.1 --port 8000
+```
+
+**Terminal 2 — UI**
+
+```bash
+streamlit run frontend/app.py
+```
+
+Optional: `API_URL=http://127.0.0.1:8000` if the UI runs elsewhere. Optional LLM reliability: set `HUGGINGFACE_API_TOKEN` or `HF_TOKEN`; optional `DEEPAI_API_KEY`.
+
+## Tests
+
+```bash
+pytest tests/ -q
+```
+
+Uses `httpx` + `TestClient`; database URL is overridden in `tests/conftest.py`. Tests avoid importing PyTorch so they can run in minimal CI; after `fetch_real_products.py`, manually exercise `POST /api/conversation` via `/docs` or Streamlit when embeddings are available.
+
+## API (core)
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/health` | Liveness |
+| POST | `/api/conversation` | Chat + product hits |
+| POST | `/api/search` | Semantic search only |
+| POST | `/api/recommendations` | `hybrid` · `popular` · `content_based` · `collaborative` · `user_based` · `matrix_factorization` |
+| POST | `/api/interactions` | Log interaction (feeds CF matrices) |
+| GET | `/api/metrics/evaluation` | Offline metrics JSON |
+
+OpenAPI: `/docs`.
+
+## Limitations
+
+- **Local / single-node** SQLite; not horizontally scaled.
+- **No** real computer-vision search (previous image-upload path removed as misleading).
+- **No** embedded third-party API secrets; remote LLM calls may **rate-limit or fail**—templates cover that case.
+- Recommendations are **toy algorithms** on sparse demo interactions; hybrid scores are **not** production-grade rankers.
+- Catalog is **mixed public samples + synthetic** data; do not present it as proprietary or “live” inventory.
+
+## License
+
+See `LICENSE`.
