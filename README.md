@@ -1,8 +1,6 @@
-# Conversational product discovery (local demo)
+# Conversational product discovery
 
-## Executive summary
-
-This repository is a **small, honest local demo**: a Streamlit UI and FastAPI backend over **SQLite**, with **sentence-transformer embeddings** stored next to catalog rows, **hybrid + classical recommenders**, and a **conversational layer** that combines semantic search with keyword fallback. It is intended for learning and portfolio discussion—not as a production retail system.
+Search a local product catalog in Streamlit. A FastAPI backend combines keyword matches with embedding similarity and retrieves product details from SQLite.
 
 ## Problem
 
