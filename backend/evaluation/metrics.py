@@ -51,7 +51,7 @@ def _embedding_stats() -> Dict[str, Any]:
 
     from backend.services.embedding_service import get_embedding_service
 
-    emb = get_embedding_service()
+    emb = get_embedding_service(local_only=True)
     normed = []
     for v in vectors:
         n = np.linalg.norm(v)

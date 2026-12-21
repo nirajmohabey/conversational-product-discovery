@@ -2,6 +2,7 @@
 Service for generating embeddings using SentenceTransformers.
 """
 from sentence_transformers import SentenceTransformer
+from pathlib import Path
 from typing import List, Union
 import numpy as np
 from functools import lru_cache
@@ -14,16 +15,19 @@ settings = get_settings()
 class EmbeddingService:
     """Service for generating text embeddings."""
     
-    def __init__(self):
+    def __init__(self, *, local_only: bool = False):
         self.model = None
-        self._load_model()
+        self._load_model(local_only)
     
-    def _load_model(self):
+    def _load_model(self, local_only):
         """Load the embedding model."""
         if self.model is None:
-            # Loading embedding model...
-            self.model = SentenceTransformer(settings.embedding_model)
-            # Model loaded successfully
+            model = settings.embedding_model
+            if local_only and not Path(model).is_dir():
+                from huggingface_hub import snapshot_download
+
+                model = snapshot_download(model, local_files_only=True)
+            self.model = SentenceTransformer(model)
     
     def encode(self, texts: Union[str, List[str]], batch_size: int = 32) -> np.ndarray:
         """
@@ -86,7 +90,7 @@ class EmbeddingService:
 
 
 @lru_cache()
-def get_embedding_service() -> EmbeddingService:
+def get_embedding_service(*, local_only: bool = False) -> EmbeddingService:
     """Get singleton instance of embedding service."""
-    return EmbeddingService()
+    return EmbeddingService(local_only=local_only)
 

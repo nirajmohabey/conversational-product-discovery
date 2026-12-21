@@ -86,7 +86,7 @@ class SemanticSearchService:
 
         from backend.services.embedding_service import get_embedding_service
 
-        query_emb = get_embedding_service().encode(query)[0].astype(np.float32)
+        query_emb = get_embedding_service(local_only=True).encode(query)[0].astype(np.float32)
         qn = np.linalg.norm(query_emb)
         if qn < 1e-12:
             return []

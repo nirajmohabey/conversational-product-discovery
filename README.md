@@ -9,7 +9,7 @@ Shoppers often describe needs in natural language. A credible demo should show *
 ## Solution
 
 - **Semantic search**: query embedding compared to **precomputed per-product embeddings** (cosine similarity in-process; no external vector database).
-- **Conversation**: rule-based intent/entity cues + hybrid search + optional LLM-flavored text from **best-effort HTTP APIs** (template fallback when APIs fail; **no API keys in the repo**).
+- **Conversation**: local templates combine intent and entity cues with hybrid search.
 - **Recommendations**: item/user collaborative signals, NMF-style factors, content heuristics, and a **popularity baseline**—with **offline overlap/sanity metrics** exposed from the API.
 
 ## Architecture
@@ -29,7 +29,7 @@ flowchart LR
 
 1. User sends a message in Streamlit → `POST /api/conversation`.
 2. Backend extracts lightweight entities (e.g. category, price hints), runs **semantic search** over stored embeddings, and **fills with keyword search** if needed.
-3. Assistant text is composed from templates / optional remote LLM calls.
+3. Chat uses local templates. When no products match, it can show fictional examples marked with `generated: true`. These examples never enter the catalog.
 4. **Recommendations**: `POST /api/recommendations` with `hybrid`, `content_based`, or `popular`.
 5. **Metrics**: `GET /api/metrics/evaluation` returns embedding statistics (when enough embedded products exist), Jaccard overlap between hybrid vs content lists, and simple list checks.
 
@@ -77,7 +77,7 @@ uvicorn backend.api.main:app --host 127.0.0.1 --port 8000
 streamlit run frontend/app.py
 ```
 
-Optional: `API_URL=http://127.0.0.1:8000` if the UI runs elsewhere. Optional LLM reliability: set `HUGGINGFACE_API_TOKEN` or `HF_TOKEN`; optional `DEEPAI_API_KEY`.
+Optional: `API_URL=http://127.0.0.1:8000` if the UI runs elsewhere.
 
 ## Tests
 
@@ -95,16 +95,26 @@ Uses `httpx` + `TestClient`; database URL is overridden in `tests/conftest.py`. 
 | POST | `/api/conversation` | Chat + product hits |
 | POST | `/api/search` | Semantic search only |
 | POST | `/api/recommendations` | `hybrid` · `popular` · `content_based` · `collaborative` · `user_based` · `matrix_factorization` |
-| POST | `/api/interactions` | Log interaction (feeds CF matrices) |
+| POST | `/api/interactions` | The read-only demo returns 403. Use the local operator command below. |
 | GET | `/api/metrics/evaluation` | Offline metrics JSON |
 
-OpenAPI: `/docs`.
+OpenAPI is at `/docs`.
+
+## Local interaction imports
+
+Only an operator with local SQLite access can add training data. Use an existing user ID and catalog product ID. New databases created by the setup script include the Streamlit profile `demo_user_123`.
+
+    python -m scripts.record_interaction USER_ID PRODUCT_ID view --duration-seconds 30
+
+Restart the API after importing events to refresh the collaborative model. The API builds a sparse snapshot once per worker at startup. Without trusted events it recommends popular products.
+
+Each user, product and event type has one record. Imports retain 90 days of operator events and cap the set at 4,096 records, 128 per user, 256 users and 1,024 products. Prior HTTP submissions stay in the database and are excluded from training.
 
 ## Limitations
 
 - **Local / single-node** SQLite; not horizontally scaled.
 - **No** real computer-vision search (previous image-upload path removed as misleading).
-- **No** embedded third-party API secrets; remote LLM calls may **rate-limit or fail**—templates cover that case.
+- Chat stays local. Each worker allows 12 conversation requests per minute per client address, 60 per minute overall, and two concurrent local searches. A 15-second response deadline applies. Use a trusted proxy with shared limits for network deployments.
 - Recommendations are **toy algorithms** on sparse demo interactions; hybrid scores are **not** production-grade rankers.
 - Catalog is **mixed public samples + synthetic** data; do not present it as proprietary or “live” inventory.
 

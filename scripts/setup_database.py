@@ -13,7 +13,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backend.config import get_settings
-from backend.database.database import Base, get_engine
+from backend.database.database import Base, get_db_context, get_engine
+from backend.database.models import User
 
 
 def setup_database(*, force: bool) -> bool:
@@ -44,6 +45,9 @@ def setup_database(*, force: bool) -> bool:
 
     print("Creating tables...")
     Base.metadata.create_all(bind=get_engine())
+    # A fixed local profile for the Streamlit demo and the operator importer.
+    with get_db_context() as db:
+        db.add(User(id="demo_user_123", username="demo", email="demo@example.invalid"))
     print("Done.\n")
     print("Next:")
     print("  python scripts/fetch_real_products.py")

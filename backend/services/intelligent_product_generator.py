@@ -1,18 +1,9 @@
-#!/usr/bin/env python3
-"""
-Intelligent Product Generator - Creates products when they don't exist
-Uses free LLM models for intelligent product generation
-"""
+"""Ephemeral product examples drawn from local templates."""
 
-import asyncio
-import aiohttp
-import json
-import uuid
-from typing import List, Dict, Optional
-from datetime import datetime
-from concurrent.futures import ThreadPoolExecutor
 import random
-from backend.services.free_cloud_llm import free_cloud_llm
+import uuid
+from typing import Dict, List, Optional
+
 
 class IntelligentProductGenerator:
     """Generate intelligent products when they don't exist in the database."""
@@ -96,30 +87,15 @@ class IntelligentProductGenerator:
                 "review_range": (100, 1200)
             }
         }
-        
-        # Free LLM endpoints (no API costs)
-        self.llm_endpoints = [
-            "https://api-inference.huggingface.co/models/microsoft/DialoGPT-medium",
-            "https://api-inference.huggingface.co/models/facebook/blenderbot-400M-distill",
-            "https://api-inference.huggingface.co/models/google/flan-t5-base"
-        ]
-    
+
     async def generate_products_for_query(self, query: str, count: int = 5) -> List[Dict]:
-        """Generate intelligent products for a user query."""
-        try:
-            # Determine product type from query
-            product_type = self._analyze_query_intent(query)
-            
-            if product_type in self.product_templates:
-                return await self._generate_products_parallel(product_type, count)
-            else:
-                return await self._generate_custom_products(query, count)
-                
-        except Exception as e:
-            # Error generating products
+        """Return examples for recognized categories only. There is no persistence path."""
+        template = self.product_templates.get(self._analyze_query_intent(query))
+        if not template:
             return []
-    
-    def _analyze_query_intent(self, query: str) -> str:
+        return [self._generate_single_product(template, i + 1) for i in range(min(count, 5))]
+
+    def _analyze_query_intent(self, query: str) -> Optional[str]:
         """Analyze query to determine product type."""
         query_lower = query.lower()
         
@@ -138,33 +114,9 @@ class IntelligentProductGenerator:
         # Computer products
         elif any(word in query_lower for word in ['laptop', 'computer', 'pc', 'notebook']):
             return 'laptops'
-        
-        # Default to general electronics
-        else:
-            return 'earphones'  # Default fallback
-    
-    async def _generate_products_parallel(self, product_type: str, count: int) -> List[Dict]:
-        """Generate products in parallel for better performance."""
-        template = self.product_templates[product_type]
-        
-        # Create tasks for parallel generation
-        tasks = []
-        for i in range(count):
-            task = self._generate_single_product(template, i + 1)
-            tasks.append(task)
-        
-        # Execute all tasks in parallel
-        products = await asyncio.gather(*tasks, return_exceptions=True)
-        
-        # Filter out any exceptions and return valid products
-        valid_products = []
-        for product in products:
-            if isinstance(product, dict):
-                valid_products.append(product)
-        
-        return valid_products
-    
-    async def _generate_single_product(self, template: Dict, variant: int) -> Dict:
+        return None
+
+    def _generate_single_product(self, template: Dict, variant: int) -> Dict:
         """Generate a single product with intelligent details."""
         # Select random template
         title_template = random.choice(template["templates"])
@@ -177,119 +129,16 @@ class IntelligentProductGenerator:
         rating = round(random.uniform(*template["rating_range"]), 1)
         review_count = random.randint(*template["review_range"])
         
-        # Generate additional intelligent details
-        additional_features = await self._generate_product_features(title, description)
-        
         return {
             "id": str(uuid.uuid4()),
-            "title": title,
-            "description": f"{description} {additional_features}",
+            "title": f"Example · {title}",
+            "description": description,
             "category": template["category"],
             "price": price,
             "rating": rating,
             "review_count": review_count,
-            "image_url": f"https://via.placeholder.com/300x300?text={template['category'].replace(' ', '+')}",
-            "in_stock": True,
             "generated": True  # Flag to indicate this was generated
         }
-    
-    async def _generate_product_features(self, title: str, description: str) -> str:
-        """Generate additional product features using advanced LLM."""
-        try:
-            # Extract product type from title
-            product_type = self._extract_product_type_from_title(title)
-            
-            # Generate intelligent features using free cloud LLM
-            features = await free_cloud_llm.generate_product_features(product_type, title)
-            
-            # Convert features list to description
-            if features and len(features) > 0:
-                feature_text = ". ".join(features[:3])  # Take top 3 features
-                return f"Features {feature_text.lower()}."
-            else:
-                # Fallback to template-based approach
-                fallback_features = [
-                    "Features advanced technology and premium materials.",
-                    "Includes warranty and customer support.",
-                    "Compatible with popular devices and platforms.",
-                    "Easy setup and user-friendly interface.",
-                    "Environmentally friendly and energy efficient."
-                ]
-                return random.choice(fallback_features)
-            
-        except Exception as e:
-            return "High-quality product with excellent customer reviews."
-    
-    def _extract_product_type_from_title(self, title: str) -> str:
-        """Extract product type from title for better LLM context."""
-        title_lower = title.lower()
-        
-        if any(word in title_lower for word in ["bulb", "light", "lamp"]):
-            return "light_bulbs"
-        elif any(word in title_lower for word in ["perfume", "fragrance", "cologne"]):
-            return "perfumes"
-        elif any(word in title_lower for word in ["earphone", "headphone", "earbud"]):
-            return "earphones"
-        elif any(word in title_lower for word in ["laptop", "computer"]):
-            return "laptops"
-        else:
-            return "electronics"
-    
-    async def _generate_custom_products(self, query: str, count: int) -> List[Dict]:
-        """Generate custom products for unknown queries."""
-        products = []
-        
-        for i in range(count):
-            product = {
-                "id": str(uuid.uuid4()),
-                "title": f"Smart {query.title()} Product (Variant {i+1})",
-                "description": f"High-quality {query} with advanced features and modern design. Perfect for your needs.",
-                "category": "Electronics",
-                "price": round(random.uniform(29.99, 299.99), 2),
-                "rating": round(random.uniform(4.0, 4.8), 1),
-                "review_count": random.randint(100, 1500),
-                "image_url": f"https://via.placeholder.com/300x300?text={query.replace(' ', '+')}",
-                "in_stock": True,
-                "generated": True
-            }
-            products.append(product)
-        
-        return products
-    
-    async def save_generated_products(self, products: List[Dict]) -> bool:
-        """Persist generated products with embeddings for semantic search."""
-        try:
-            from backend.database.database import get_db_context
-            from backend.database.models import Product
-            from backend.services.embedding_service import get_embedding_service
-            from backend.services.semantic_search import get_semantic_search
 
-            embedder = get_embedding_service()
-            with get_db_context() as db:
-                for product_data in products:
-                    title = product_data["title"]
-                    desc = product_data.get("description") or ""
-                    cat = product_data.get("category") or ""
-                    text = f"{title} {title} {cat} {desc}"
-                    vec = embedder.encode(text)[0].astype(float).tolist()
-                    product = Product(
-                        id=product_data["id"],
-                        title=title,
-                        description=desc,
-                        category=cat,
-                        subcategory=product_data.get("subcategory"),
-                        price=product_data.get("price"),
-                        rating=product_data.get("rating"),
-                        review_count=product_data.get("review_count", 0),
-                        image_url=product_data.get("image_url"),
-                        metadata_json={"generated": True},
-                        embedding_vector=vec,
-                    )
-                    db.add(product)
-            get_semantic_search().invalidate_cache()
-            return True
-        except Exception:
-            return False
 
-# Global instance
 intelligent_generator = IntelligentProductGenerator()

@@ -5,7 +5,6 @@ from typing import List, Dict, Optional
 import re
 from datetime import datetime
 
-from backend.services.embedding_service import get_embedding_service
 from backend.services.semantic_search import get_semantic_search
 from backend.database.database import get_db_context
 from backend.database.models import Conversation, Message, User
@@ -18,7 +17,6 @@ class ConversationalAI:
     """Conversational AI for product discovery."""
     
     def __init__(self):
-        self.embedding_service = get_embedding_service()
         self.semantic_search = get_semantic_search()
         self.intent_patterns = self._initialize_intent_patterns()
     
