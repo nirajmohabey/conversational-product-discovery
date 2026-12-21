@@ -3,39 +3,43 @@ Advanced Recommendation Engine implementing algorithms like Amazon, Flipkart, Wa
 Implements Collaborative Filtering, Content-Based Filtering, and Hybrid Systems.
 """
 import numpy as np
-import pandas as pd
-from typing import List, Dict, Optional, Tuple
+from scipy.sparse import csr_matrix
+from threadpoolctl import threadpool_limits
+from typing import List, Dict, Tuple
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime
 from sklearn.metrics.pairwise import cosine_similarity
 from sklearn.decomposition import NMF
-from sklearn.feature_extraction.text import TfidfVectorizer
-import math
 
 from backend.database.database import get_db_context
-from backend.database.models import Product, UserInteraction, User
+from backend.database.models import Product, UserInteraction
+from backend.services.training_events import (
+    MAX_EVENTS, MAX_PER_USER, MAX_PRODUCTS, MAX_USERS, RETENTION, operator_events,
+)
+
+
+
 class AdvancedRecommendationEngine:
     """Advanced recommendation engine with multiple algorithms."""
     
     def __init__(self):
-        self.user_item_matrix = None
+        self.user_item_matrix = csr_matrix((0, 0))
+        self.user_list = []
+        self.item_list = []
         self.item_features = None
         self.user_features = None
         self.item_similarity_matrix = None
         self.user_similarity_matrix = None
-        self._last_update = None
         
-    def _build_user_item_matrix(self, days_back: int = 90) -> Tuple[np.ndarray, List[str], List[str]]:
+    def _build_user_item_matrix(self) -> Tuple[csr_matrix, List[str], List[str]]:
         """Build user-item interaction matrix for collaborative filtering."""
         with get_db_context() as db:
-            # Get interactions from last N days
-            cutoff_date = datetime.utcnow() - timedelta(days=days_back)
-            interactions = db.query(UserInteraction).filter(
-                UserInteraction.timestamp >= cutoff_date
-            ).all()
+            interactions = operator_events(db).filter(
+                UserInteraction.timestamp >= datetime.utcnow() - RETENTION
+            ).order_by(UserInteraction.timestamp.desc()).limit(MAX_EVENTS).all()
             
             if not interactions:
-                return np.array([]), [], []
+                return csr_matrix((0, 0)), [], []
             
             # Create interaction scores based on interaction type and rating
             interaction_weights = {
@@ -55,6 +59,10 @@ class AdvancedRecommendationEngine:
             for interaction in interactions:
                 user_id = interaction.user_id
                 product_id = interaction.product_id
+                if user_id not in user_ids and len(user_ids) >= MAX_USERS:
+                    continue
+                if product_id not in item_ids and len(item_ids) >= MAX_PRODUCTS:
+                    continue
                 
                 # Calculate score based on interaction type and rating
                 base_score = interaction_weights.get(interaction.interaction_type, 1.0)
@@ -76,97 +84,44 @@ class AdvancedRecommendationEngine:
             user_list = sorted(list(user_ids))
             item_list = sorted(list(item_ids))
             
-            matrix = np.zeros((len(user_list), len(item_list)))
-            user_to_idx = {user_id: idx for idx, user_id in enumerate(user_list)}
-            item_to_idx = {item_id: idx for idx, item_id in enumerate(item_list)}
-            
+            user_to_idx = {key: i for i, key in enumerate(user_list)}
+            item_to_idx = {key: i for i, key in enumerate(item_list)}
+            rows, columns, values = [], [], []
             for user_id, items in user_items.items():
                 for product_id, score in items.items():
-                    matrix[user_to_idx[user_id]][item_to_idx[product_id]] = score
-            
+                    rows.append(user_to_idx[user_id])
+                    columns.append(item_to_idx[product_id])
+                    values.append(score)
+            matrix = csr_matrix((values, (rows, columns)), shape=(len(user_list), len(item_list)))
             return matrix, user_list, item_list
-    
-    def _compute_item_similarity(self, matrix: np.ndarray) -> np.ndarray:
-        """Compute item-to-item similarity matrix using cosine similarity."""
-        if matrix.size == 0:
-            return np.array([])
-        
-        # Transpose to get item-user matrix
-        item_user_matrix = matrix.T
-        
-        # Compute cosine similarity
-        similarity_matrix = cosine_similarity(item_user_matrix)
-        
-        # Remove self-similarity (set diagonal to 0)
-        np.fill_diagonal(similarity_matrix, 0)
-        
-        return similarity_matrix
-    
-    def _compute_user_similarity(self, matrix: np.ndarray) -> np.ndarray:
-        """Compute user-to-user similarity matrix using cosine similarity."""
-        if matrix.size == 0:
-            return np.array([])
-        
-        # Compute cosine similarity
-        similarity_matrix = cosine_similarity(matrix)
-        
-        # Remove self-similarity (set diagonal to 0)
-        np.fill_diagonal(similarity_matrix, 0)
-        
-        return similarity_matrix
-    
-    def _matrix_factorization(self, matrix: np.ndarray, n_factors: int = 50, 
-                            iterations: int = 100, learning_rate: float = 0.01,
-                            regularization: float = 0.01) -> Tuple[np.ndarray, np.ndarray]:
-        """Matrix factorization using NMF (Non-negative Matrix Factorization)."""
-        if matrix.size == 0:
-            return np.array([]), np.array([])
-        
-        # Use sklearn NMF for matrix factorization
-        nmf = NMF(n_components=n_factors, max_iter=iterations, random_state=42)
-        user_features = nmf.fit_transform(matrix)
-        item_features = nmf.components_.T
-        
-        return user_features, item_features
-    
-    def _update_matrices(self):
-        """Update all matrices if data has changed."""
-        current_time = datetime.utcnow()
-        
-        # Update every 10 minutes or if matrices don't exist
-        if (self._last_update is None or 
-            (current_time - self._last_update).seconds > 600):
-            
-            # Updating recommendation matrices...
-            
-            # Build user-item matrix
-            self.user_item_matrix, self.user_list, self.item_list = self._build_user_item_matrix()
-            
-            if self.user_item_matrix.size > 0:
-                # Compute similarity matrices
-                self.item_similarity_matrix = self._compute_item_similarity(self.user_item_matrix)
-                self.user_similarity_matrix = self._compute_user_similarity(self.user_item_matrix)
-                
-                # Matrix factorization
-                self.user_features, self.item_features = self._matrix_factorization(self.user_item_matrix)
-            
-            self._last_update = current_time
-            if self.user_item_matrix.size > 0:
-                # Matrices updated successfully
-                pass
-            else:
-                # No user interactions found for matrix update
-                pass
-    
+
+    @staticmethod
+    def _similarity(matrix: csr_matrix) -> csr_matrix:
+        similarities = cosine_similarity(matrix, dense_output=False)
+        similarities.setdiag(0)
+        similarities.eliminate_zeros()
+        return similarities
+
+    def prepare_snapshot(self):
+        """Build once during startup, with bounded rows, dimensions and native threads."""
+        matrix, self.user_list, self.item_list = self._build_user_item_matrix()
+        self.user_item_matrix = matrix
+        if not matrix.nnz:
+            return
+        with threadpool_limits(limits=1):
+            self.item_similarity_matrix = self._similarity(matrix.T)
+            self.user_similarity_matrix = self._similarity(matrix)
+            model = NMF(n_components=min(50, *matrix.shape), max_iter=100, random_state=42)
+            self.user_features = model.fit_transform(matrix)
+            self.item_features = model.components_.T
+
     def collaborative_filtering_item_based(self, user_id: str, limit: int = 10) -> List[Dict]:
         """Item-based collaborative filtering (like Amazon's 'Customers who bought this also bought')."""
-        self._update_matrices()
-        
         if self.user_item_matrix.size == 0 or user_id not in self.user_list:
             return self._get_popular_products(limit)
         
         user_idx = self.user_list.index(user_id)
-        user_vector = self.user_item_matrix[user_idx]
+        user_vector = self.user_item_matrix.getrow(user_idx).toarray().ravel()
         
         # Find items user has interacted with
         interacted_items = np.where(user_vector > 0)[0]
@@ -179,7 +134,7 @@ class AdvancedRecommendationEngine:
         
         for item_idx in interacted_items:
             # Get similarity scores for this item
-            similarities = self.item_similarity_matrix[item_idx]
+            similarities = self.item_similarity_matrix.getrow(item_idx).toarray().ravel()
             
             # Weight by user's interaction strength
             interaction_weight = user_vector[item_idx]
@@ -197,26 +152,24 @@ class AdvancedRecommendationEngine:
     
     def collaborative_filtering_user_based(self, user_id: str, limit: int = 10) -> List[Dict]:
         """User-based collaborative filtering (like Netflix's 'Users like you also liked')."""
-        self._update_matrices()
-        
         if self.user_item_matrix.size == 0 or user_id not in self.user_list:
             return self._get_popular_products(limit)
         
         user_idx = self.user_list.index(user_id)
-        user_vector = self.user_item_matrix[user_idx]
+        user_vector = self.user_item_matrix.getrow(user_idx).toarray().ravel()
         
         # Find similar users
-        user_similarities = self.user_similarity_matrix[user_idx]
+        user_similarities = self.user_similarity_matrix.getrow(user_idx).toarray().ravel()
         
         # Get top similar users (excluding self)
-        top_similar_users = np.argsort(user_similarities)[::-1][1:21]  # Top 20 similar users
+        top_similar_users = np.argsort(user_similarities)[::-1][:20]
         
         # Calculate item scores based on similar users' preferences
         item_scores = np.zeros(self.user_item_matrix.shape[1])
         
         for similar_user_idx in top_similar_users:
             similarity = user_similarities[similar_user_idx]
-            similar_user_vector = self.user_item_matrix[similar_user_idx]
+            similar_user_vector = self.user_item_matrix.getrow(similar_user_idx).toarray().ravel()
             
             # Weight by similarity and add to scores
             item_scores += similar_user_vector * similarity
@@ -232,8 +185,6 @@ class AdvancedRecommendationEngine:
     
     def matrix_factorization_recommendations(self, user_id: str, limit: int = 10) -> List[Dict]:
         """Matrix factorization recommendations (like Netflix's algorithm)."""
-        self._update_matrices()
-        
         if self.user_item_matrix.size == 0 or user_id not in self.user_list:
             return self._get_popular_products(limit)
         
@@ -244,7 +195,7 @@ class AdvancedRecommendationEngine:
         predicted_scores = np.dot(user_feature, self.item_features.T)
         
         # Exclude items user has already interacted with
-        user_vector = self.user_item_matrix[user_idx]
+        user_vector = self.user_item_matrix.getrow(user_idx).toarray().ravel()
         interacted_items = np.where(user_vector > 0)[0]
         predicted_scores[interacted_items] = -np.inf
         
@@ -257,10 +208,10 @@ class AdvancedRecommendationEngine:
         """Content-based filtering using product attributes and user preferences."""
         with get_db_context() as db:
             # Get user's interaction history
-            interactions = db.query(UserInteraction).filter(
+            interactions = operator_events(db).filter(
                 UserInteraction.user_id == user_id,
-                UserInteraction.timestamp >= datetime.utcnow() - timedelta(days=90)
-            ).all()
+                UserInteraction.timestamp >= datetime.utcnow() - RETENTION,
+            ).order_by(UserInteraction.timestamp.desc()).limit(MAX_PER_USER).all()
             
             if not interactions:
                 return self._get_popular_products(limit)
@@ -487,26 +438,6 @@ class AdvancedRecommendationEngine:
                 "explanation": "Popular choice among other users",
                 "recommendation_type": "popular"
             } for product in products]
-    
-    def track_interaction(self, user_id: str, product_id: str, interaction_type: str,
-                         rating: Optional[float] = None, duration_seconds: Optional[int] = None,
-                         session_id: Optional[str] = None, source: Optional[str] = None):
-        """Track user interaction for learning."""
-        with get_db_context() as db:
-            interaction = UserInteraction(
-                user_id=user_id,
-                product_id=product_id,
-                interaction_type=interaction_type,
-                rating=rating,
-                duration_seconds=duration_seconds,
-                session_id=session_id,
-                source=source
-            )
-            db.add(interaction)
-            db.commit()
-            
-            # Invalidate cached matrices for real-time learning
-            self._last_update = None
 
 
 # Singleton instance

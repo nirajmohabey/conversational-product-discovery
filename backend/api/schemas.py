@@ -2,12 +2,12 @@
 Pydantic schemas for API request/response validation.
 """
 from pydantic import BaseModel, Field, ConfigDict, field_validator
-from typing import List, Optional, Dict, Any
+from typing import List, Literal, Optional, Dict, Any
 
 
 class ConversationRequest(BaseModel):
     """Request schema for conversation endpoint."""
-    message: str = Field(..., min_length=1, max_length=10000, description="User message")
+    message: str = Field(..., min_length=1, max_length=1000, description="User message")
     conversation_id: Optional[str] = Field(None, max_length=100, description="Conversation ID for context")
     user_id: Optional[str] = Field(None, max_length=100, description="User ID")
 
@@ -23,6 +23,7 @@ class ProductResult(BaseModel):
     price: Optional[float] = None
     rating: Optional[float] = None
     score: Optional[float] = None
+    generated: bool = False
 
 
 class ConversationResponse(BaseModel):
@@ -87,20 +88,13 @@ class RecommendationResponse(BaseModel):
 
 
 class InteractionRequest(BaseModel):
-    """Request schema for tracking user interactions."""
-    user_id: str = Field(..., max_length=100, description="User ID")
-    product_id: str = Field(..., max_length=100, description="Product ID")
-    interaction_type: str = Field(..., max_length=50, description="Type: view, click, add_to_cart, purchase, rating")
+    """Validated operator input. Never accepted from the public API."""
+    model_config = ConfigDict(extra="forbid")
+    user_id: str = Field(..., min_length=1, max_length=36)
+    product_id: str = Field(..., min_length=1, max_length=36)
+    interaction_type: Literal["view", "click", "search", "add_to_cart", "wishlist", "purchase", "rating"]
     rating: Optional[float] = Field(None, ge=0, le=5, description="User rating (1-5)")
     duration_seconds: Optional[int] = Field(None, ge=0, le=86400, description="Time spent viewing")
-    session_id: Optional[str] = Field(None, max_length=100, description="Session ID")
-    source: Optional[str] = Field(None, max_length=50, description="Source: search, recommendation, browse")
-
-
-class InteractionResponse(BaseModel):
-    """Response schema for interaction tracking."""
-    success: bool
-    message: str
 
 
 class EvaluationMetricsResponse(BaseModel):
