@@ -106,7 +106,7 @@ Only an operator with local SQLite access can add training data. Use an existing
 
     python -m scripts.record_interaction USER_ID PRODUCT_ID view --duration-seconds 30
 
-Restart the API after importing events to refresh the collaborative model. The API builds a sparse snapshot once per worker at startup. Without trusted events it recommends popular products.
+Restart the API after importing events to refresh the collaborative model. The API builds a sparse snapshot once per worker at startup. Without trusted events it recommends popular products. Personalized lists leave out products the user already has events for, so a list can be shorter than requested or empty. Collaborative scores are relative to that user's best match in the same list.
 
 Each user, product and event type has one record. Imports retain 90 days of operator events and cap the set at 4,096 records, 128 per user, 256 users and 1,024 products. Prior HTTP submissions stay in the database and are excluded from training.
 

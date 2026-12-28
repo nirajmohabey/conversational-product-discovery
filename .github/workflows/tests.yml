@@ -1,0 +1,21 @@
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      # The tests avoid the embedding model and the UI, so leave out their large packages.
+      - run: grep -vE '^(torch|transformers|sentence-transformers|huggingface-hub|streamlit|aiohttp)==' requirements.txt > tests-requirements.txt
+      - run: pip install -r tests-requirements.txt
+      - run: python -m pytest -q

@@ -115,6 +115,24 @@ class AdvancedRecommendationEngine:
             self.user_features = model.fit_transform(matrix)
             self.item_features = model.components_.T
 
+    @staticmethod
+    def _rank_unseen(scores: np.ndarray, seen: np.ndarray, limit: int) -> List[Tuple[int, float]]:
+        """
+        Best unseen items with some evidence, highest first. Can be shorter than the limit.
+        Scores are relative to the best one, so the hybrid list can combine methods.
+        """
+        candidates = np.setdiff1d(np.flatnonzero(scores > 0), seen)
+        order = candidates[np.argsort(-scores[candidates], kind="stable")][:limit]
+        return [(int(i), float(scores[i] / scores[order[0]])) for i in order]
+
+    @staticmethod
+    def _products_by_id(db, product_ids) -> Dict[str, Product]:
+        """Load all the products with one query."""
+        if not product_ids:
+            return {}
+        rows = db.query(Product).filter(Product.id.in_(list(product_ids))).all()
+        return {product.id: product for product in rows}
+
     def collaborative_filtering_item_based(self, user_id: str, limit: int = 10) -> List[Dict]:
         """Item-based collaborative filtering (like Amazon's 'Customers who bought this also bought')."""
         if self.user_item_matrix.size == 0 or user_id not in self.user_list:
@@ -143,12 +161,9 @@ class AdvancedRecommendationEngine:
             item_scores += similarities * interaction_weight
         
         # Exclude items user has already interacted with
-        item_scores[interacted_items] = -np.inf
+        ranked = self._rank_unseen(item_scores, interacted_items, limit)
         
-        # Get top recommendations
-        top_items = np.argsort(item_scores)[::-1][:limit]
-        
-        return self._get_products_by_indices(top_items, "Item-based collaborative filtering")
+        return self._get_products_by_indices(ranked, "Item-based collaborative filtering")
     
     def collaborative_filtering_user_based(self, user_id: str, limit: int = 10) -> List[Dict]:
         """User-based collaborative filtering (like Netflix's 'Users like you also liked')."""
@@ -176,12 +191,9 @@ class AdvancedRecommendationEngine:
         
         # Exclude items user has already interacted with
         interacted_items = np.where(user_vector > 0)[0]
-        item_scores[interacted_items] = -np.inf
+        ranked = self._rank_unseen(item_scores, interacted_items, limit)
         
-        # Get top recommendations
-        top_items = np.argsort(item_scores)[::-1][:limit]
-        
-        return self._get_products_by_indices(top_items, "User-based collaborative filtering")
+        return self._get_products_by_indices(ranked, "User-based collaborative filtering")
     
     def matrix_factorization_recommendations(self, user_id: str, limit: int = 10) -> List[Dict]:
         """Matrix factorization recommendations (like Netflix's algorithm)."""
@@ -197,12 +209,9 @@ class AdvancedRecommendationEngine:
         # Exclude items user has already interacted with
         user_vector = self.user_item_matrix.getrow(user_idx).toarray().ravel()
         interacted_items = np.where(user_vector > 0)[0]
-        predicted_scores[interacted_items] = -np.inf
+        ranked = self._rank_unseen(predicted_scores, interacted_items, limit)
         
-        # Get top recommendations
-        top_items = np.argsort(predicted_scores)[::-1][:limit]
-        
-        return self._get_products_by_indices(top_items, "Matrix factorization")
+        return self._get_products_by_indices(ranked, "Matrix factorization")
     
     def content_based_filtering(self, user_id: str, limit: int = 10) -> List[Dict]:
         """Content-based filtering using product attributes and user preferences."""
@@ -224,8 +233,11 @@ class AdvancedRecommendationEngine:
             
             # Score products based on user preferences
             product_scores = []
+            seen = {interaction.product_id for interaction in interactions}
             
             for product in all_products:
+                if product.id in seen:
+                    continue
                 score = self._calculate_content_score(product, user_preferences)
                 product_scores.append((product, score))
             
@@ -261,8 +273,9 @@ class AdvancedRecommendationEngine:
         total_weight = 0
         
         with get_db_context() as db:
+            products = self._products_by_id(db, {i.product_id for i in interactions})
             for interaction in interactions:
-                product = db.query(Product).filter(Product.id == interaction.product_id).first()
+                product = products.get(interaction.product_id)
                 if not product:
                     continue
                 
@@ -376,8 +389,9 @@ class AdvancedRecommendationEngine:
         # Get product details
         recommendations = []
         with get_db_context() as db:
+            products = self._products_by_id(db, [product_id for product_id, _ in top_items])
             for product_id, score in top_items:
-                product = db.query(Product).filter(Product.id == product_id).first()
+                product = products.get(product_id)
                 if product:
                     recommendations.append({
                         "id": str(product.id),
@@ -393,29 +407,25 @@ class AdvancedRecommendationEngine:
         
         return recommendations
     
-    def _get_products_by_indices(self, indices: np.ndarray, explanation: str) -> List[Dict]:
-        """Get product details by matrix indices."""
-        if len(indices) == 0:
-            return []
-        
+    def _get_products_by_indices(self, ranked: List[Tuple[int, float]], explanation: str) -> List[Dict]:
+        """Get product details for ranked matrix indices, keeping their order and scores."""
         recommendations = []
         with get_db_context() as db:
-            for idx in indices:
-                if idx < len(self.item_list):
-                    product_id = self.item_list[idx]
-                    product = db.query(Product).filter(Product.id == product_id).first()
-                    if product:
-                        recommendations.append({
-                            "id": str(product.id),
-                            "title": product.title,
-                            "description": product.description,
-                            "category": product.category,
-                            "price": product.price,
-                            "rating": product.rating,
-                            "score": 0.8,  # Default score for matrix-based recommendations
-                            "explanation": explanation,
-                            "recommendation_type": "collaborative"
-                        })
+            products = self._products_by_id(db, [self.item_list[idx] for idx, _ in ranked])
+            for idx, score in ranked:
+                product = products.get(self.item_list[idx])
+                if product:
+                    recommendations.append({
+                        "id": str(product.id),
+                        "title": product.title,
+                        "description": product.description,
+                        "category": product.category,
+                        "price": product.price,
+                        "rating": product.rating,
+                        "score": score,
+                        "explanation": explanation,
+                        "recommendation_type": "collaborative"
+                    })
         
         return recommendations
     
