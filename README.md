@@ -28,7 +28,7 @@ flowchart LR
 ## System flow
 
 1. User sends a message in Streamlit → `POST /api/conversation`.
-2. Backend extracts lightweight entities (e.g. category, price hints), runs **semantic search** over stored embeddings, and **fills with keyword search** if needed.
+2. Backend reads topics and price limits such as "under $1,200" or "around $50". It runs **semantic search** over stored embeddings within those limits, and **fills with keyword search** if needed. Topics narrow the search only to categories that the catalog uses.
 3. Chat uses local templates. When no products match, it can show fictional examples marked with `generated: true`. These examples never enter the catalog.
 4. **Recommendations**: `POST /api/recommendations` with `hybrid`, `content_based`, or `popular`.
 5. **Metrics**: `GET /api/metrics/evaluation` returns embedding statistics (when enough embedded products exist), Jaccard overlap between hybrid vs content lists, and simple list checks.

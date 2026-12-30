@@ -9,6 +9,7 @@ from backend.services.semantic_search import get_semantic_search
 from backend.database.database import get_db_context
 from backend.database.models import Conversation, Message, User
 from backend.config import get_settings
+from backend.services.query_parsing import search_words, topic_categories
 
 settings = get_settings()
 
@@ -253,29 +254,19 @@ class ConversationalAI:
         try:
             from backend.database.database import get_db_context
             from backend.database.models import Product
-            from sqlalchemy import or_, and_
+            from sqlalchemy import func, or_
             
             with get_db_context() as db:
                 # Build search query
-                search_query = db.query(Product)
+                search_query = self._within_price(db.query(Product), entities)
                 
                 # Extract keywords from query
                 keywords = query.lower().split()
                 
-                # Filter by category if specified (but don't be too strict)
-                if entities.get("category"):
-                    # If looking for electronics, also include specific categories like Laptops, etc.
-                    if entities["category"] == "Electronics":
-                        search_query = search_query.filter(
-                            or_(
-                                Product.category == "Electronics",
-                                Product.category == "Laptops",
-                                Product.category == "Smartphones",
-                                Product.category == "Tablets"
-                            )
-                        )
-                    else:
-                        search_query = search_query.filter(Product.category == entities["category"])
+                # Filter by the topic's categories if any were named
+                categories = topic_categories(entities.get("topics", []))
+                if categories:
+                    search_query = search_query.filter(func.lower(Product.category).in_(categories))
                 
                 # Search in title and description
                 conditions = []
@@ -547,9 +538,14 @@ class ConversationalAI:
         Primary: semantic search over stored embeddings.
         Fallback / supplement: keyword scoring when the catalog has few or no embeddings.
         """
-        category = entities.get("category")
+        limits = {key: entities.get(key) for key in ("price_min", "price_max")}
         semantic_results = self.semantic_search.search(
-            query, limit=limit, category_filter=category
+            query,
+            limit=limit,
+            category_filter=self.semantic_search.known_categories(
+                topic_categories(entities.get("topics", []))
+            ),
+            **limits,
         )
         if len(semantic_results) >= limit:
             return semantic_results[:limit]
@@ -575,11 +571,12 @@ class ConversationalAI:
         try:
             from backend.database.database import get_db_context
             from backend.database.models import Product
-            from sqlalchemy import or_
+            from sqlalchemy import func, or_
             
             with get_db_context() as db:
-                # Extract keywords from query
-                keywords = query.lower().split()
+                keywords = search_words(query)
+                if not keywords:
+                    return []
                 
                 # Map specific search terms to categories and search terms
                 search_mappings = {
@@ -626,29 +623,27 @@ class ConversationalAI:
                 
                 # Enhanced search with intelligent keyword mapping
                 
-                # Build search query
-                search_query = db.query(Product)
-                
-                # If we have a target category, search in that category first
-                if target_category:
-                    search_query = search_query.filter(Product.category == target_category)
-                
-                # Search for search terms in title and description - simplified approach
                 # Use only the most important search terms to avoid complex OR queries
-                key_terms = search_terms[:5]  # Limit to first 5 terms to avoid complex queries
+                key_terms = search_terms[:5]
                 conditions = []
                 for term in key_terms:
                     conditions.append(Product.title.ilike(f'%{term}%'))
                     conditions.append(Product.description.ilike(f'%{term}%'))
-                
-                if conditions:
-                    search_query = search_query.filter(or_(*conditions))
-                
-                # Get products
-                products = search_query.order_by(
-                    Product.rating.desc(),
-                    Product.review_count.desc()
-                ).limit(limit * 3).all()
+                search_query = self._within_price(db.query(Product), entities).filter(or_(*conditions))
+
+                def top_rated(rows):
+                    return rows.order_by(
+                        Product.rating.desc(),
+                        Product.review_count.desc()
+                    ).limit(limit * 3).all()
+
+                # Prefer the topic's categories, but only if the catalog uses their names
+                categories = topic_categories(entities.get("topics", []))
+                products = top_rated(
+                    search_query.filter(func.lower(Product.category).in_(categories))
+                ) if categories else []
+                if not products:
+                    products = top_rated(search_query)
                 
                 # Score results based on relevance
                 results = []
@@ -716,6 +711,17 @@ class ConversationalAI:
         
         return min(score, 3.0)  # Cap at 3.0
     
+    @staticmethod
+    def _within_price(query, entities: Dict):
+        """Limit a product query to the stated prices, before any row limit applies."""
+        from backend.database.models import Product
+
+        if entities.get("price_min") is not None:
+            query = query.filter(Product.price >= entities["price_min"])
+        if entities.get("price_max") is not None:
+            query = query.filter(Product.price <= entities["price_max"])
+        return query
+
     def _filter_by_price(self, products: List[Dict], 
                         price_min: Optional[float] = None,
                         price_max: Optional[float] = None) -> List[Dict]:

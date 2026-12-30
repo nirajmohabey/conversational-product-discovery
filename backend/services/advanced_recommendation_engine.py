@@ -5,7 +5,7 @@ Implements Collaborative Filtering, Content-Based Filtering, and Hybrid Systems.
 import numpy as np
 from scipy.sparse import csr_matrix
 from threadpoolctl import threadpool_limits
-from typing import List, Dict, Tuple
+from typing import Dict, List, Optional, Tuple
 from collections import defaultdict
 from datetime import datetime
 from sklearn.metrics.pairwise import cosine_similarity
@@ -17,6 +17,10 @@ from backend.services.training_events import (
     MAX_EVENTS, MAX_PER_USER, MAX_PRODUCTS, MAX_USERS, RETENTION, operator_events,
 )
 
+
+def rating_factor(rating: Optional[float]) -> float:
+    """Scale interest by a 1-5 rating: 3 is neutral, 1 means little interest, 5 means more."""
+    return 1.0 if rating is None else max(0.2, 1 + 0.4 * (rating - 3))
 
 
 class AdvancedRecommendationEngine:
@@ -53,6 +57,7 @@ class AdvancedRecommendationEngine:
             
             # Build user-item matrix
             user_items = defaultdict(lambda: defaultdict(float))
+            ratings = {}
             user_ids = set()
             item_ids = set()
             
@@ -67,9 +72,9 @@ class AdvancedRecommendationEngine:
                 # Calculate score based on interaction type and rating
                 base_score = interaction_weights.get(interaction.interaction_type, 1.0)
                 
-                # Boost score with user rating if available
-                if interaction.rating:
-                    base_score *= (1 + interaction.rating / 5.0)
+                # Interactions are newest first, so this keeps the latest rating
+                if interaction.rating is not None:
+                    ratings.setdefault((user_id, product_id), interaction.rating)
                 
                 # Boost score with duration (longer viewing = more interest)
                 if interaction.duration_seconds:
@@ -91,7 +96,7 @@ class AdvancedRecommendationEngine:
                 for product_id, score in items.items():
                     rows.append(user_to_idx[user_id])
                     columns.append(item_to_idx[product_id])
-                    values.append(score)
+                    values.append(score * rating_factor(ratings.get((user_id, product_id))))
             matrix = csr_matrix((values, (rows, columns)), shape=(len(user_list), len(item_list)))
             return matrix, user_list, item_list
 
@@ -270,25 +275,29 @@ class AdvancedRecommendationEngine:
             "features": defaultdict(float)
         }
         
-        total_weight = 0
+        total_weight = liked_weight = 0
         
         with get_db_context() as db:
             products = self._products_by_id(db, {i.product_id for i in interactions})
+            ratings = {}
+            for interaction in sorted(interactions, key=lambda i: i.timestamp):
+                if interaction.rating is not None:
+                    ratings[interaction.product_id] = interaction.rating
             for interaction in interactions:
                 product = products.get(interaction.product_id)
                 if not product:
                     continue
                 
-                # Calculate weight based on interaction type and rating
                 weight = 1.0
-                if interaction.rating:
-                    weight *= (1 + interaction.rating / 5.0)
                 if interaction.interaction_type == 'purchase':
                     weight *= 2.0
                 elif interaction.interaction_type == 'add_to_cart':
                     weight *= 1.5
                 
+                # Divide by the unrated total, so a shop full of low ratings stays unattractive
                 total_weight += weight
+                weight *= rating_factor(ratings.get(interaction.product_id))
+                liked_weight += weight
                 
                 # Category preferences
                 if product.category:
@@ -313,7 +322,7 @@ class AdvancedRecommendationEngine:
                 preferences["categories"][category] /= total_weight
             for brand in preferences["brands"]:
                 preferences["brands"][brand] /= total_weight
-            preferences["rating_preference"] /= total_weight
+            preferences["rating_preference"] /= liked_weight
         
         return preferences
     
