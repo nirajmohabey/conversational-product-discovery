@@ -4,6 +4,8 @@ import random
 import uuid
 from typing import Dict, List, Optional
 
+from backend.services.query_parsing import find_topics
+
 
 class IntelligentProductGenerator:
     """Generate intelligent products when they don't exist in the database."""
@@ -96,25 +98,11 @@ class IntelligentProductGenerator:
         return [self._generate_single_product(template, i + 1) for i in range(min(count, 5))]
 
     def _analyze_query_intent(self, query: str) -> Optional[str]:
-        """Analyze query to determine product type."""
-        query_lower = query.lower()
-        
-        # Light-related products
-        if any(word in query_lower for word in ['light', 'bulb', 'lamp', 'lighting', 'led']):
-            return 'light_bulbs'
-        
-        # Fragrance products  
-        elif any(word in query_lower for word in ['perfume', 'fragrance', 'cologne', 'scent']):
-            return 'perfumes'
-        
-        # Audio products
-        elif any(word in query_lower for word in ['earphone', 'headphone', 'earbud', 'speaker', 'audio']):
-            return 'earphones'
-        
-        # Computer products
-        elif any(word in query_lower for word in ['laptop', 'computer', 'pc', 'notebook']):
-            return 'laptops'
-        return None
+        """Pick the sample type for the first topic that has one."""
+        samples = {
+            "Lighting": "light_bulbs", "Fragrance": "perfumes", "Audio": "earphones", "Computer": "laptops",
+        }
+        return next((samples[topic] for topic in find_topics(query) if topic in samples), None)
 
     def _generate_single_product(self, template: Dict, variant: int) -> Dict:
         """Generate a single product with intelligent details."""
